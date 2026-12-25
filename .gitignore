@@ -1,0 +1,6 @@
+/target
+/chunk-cache
+client.toml
+server.toml
+account.txt
+*.log

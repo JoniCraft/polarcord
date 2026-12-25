@@ -1,0 +1,12 @@
+[workspace]
+members = ["common", "client"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+incremental = false
+# panic оставлен "unwind": сбой одной задачи не должен ронять всю программу.
+strip = true

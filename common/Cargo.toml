@@ -1,0 +1,20 @@
+[package]
+name = "polarcord-common"
+version = "1.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = "0.13"
+blake3 = "1"
+rand = "0.8"
+flate2 = "1"
+chrono = "0.4"
+async-compression = { version = "0.4", features = ["tokio", "zstd"] }
