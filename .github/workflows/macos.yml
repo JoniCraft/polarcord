@@ -1,0 +1,36 @@
+name: Сборка macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Адрес сервера хост:порт (можно оставить пустым)"
+        required: false
+        type: string
+      port:
+        description: "Локальный порт (можно оставить пустым)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Собрать Polarcord.app
+        env:
+          POLARCORD_SERVER: ${{ inputs.server }}
+          POLARCORD_PORT: ${{ inputs.port }}
+          POLARCORD_PASSWORD: ${{ secrets.POLARCORD_PASSWORD }}
+          POLARCORD_MS_CLIENT_ID: ${{ secrets.POLARCORD_MS_CLIENT_ID }}
+        run: bash scripts/build-macos.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Polarcord-macos
+          path: target/macos/Polarcord-macos.zip
+          if-no-files-found: error

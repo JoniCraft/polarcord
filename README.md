@@ -58,6 +58,16 @@ cargo build --release
 
 Встроенный пароль можно извлечь из файла программы, поэтому не считайте его секретом.
 
+### Приложение для macOS
+
+На Mac (нужны Rust из rustup и инструменты `xcode-select --install`):
+
+```sh
+bash scripts/build-macos.sh
+```
+
+Результат: `target/macos/Polarcord.app`. Без Mac: вкладка Actions → «Сборка macOS» → Run workflow.
+
 ## Настройка и запуск
 
 1. Укажите адрес сервера Polarcord и пароль.
