@@ -1,8 +1,9 @@
 //! Локальный «сервер» для игры и UDP-соединение с серверной частью.
+use crate::cache::{Cache, Pieces};
 use anyhow::{anyhow, bail, Result};
-use polarcord_common::{chunk_hash, link, link::Link, mc, net, now, Ids, Msg, Part};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use polarcord_common::{link, link::Link, mc, net, now, voice, Ids, Msg};
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,9 +11,6 @@ use tokio::io::BufReader;
 use tokio::net::{tcp::OwnedWriteHalf, TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-
-const CACHE_LIMIT: usize = 32 << 20;
-type Pieces = Arc<Mutex<HashMap<u64, Vec<u8>>>>;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -226,73 +224,6 @@ async fn connector(cfg: Settings, st: Shared, name: String, uuid: [u8; 16], prot
     }
 }
 
-/// Кэш кусочков чанков: один файл из записей «длина + данные».
-struct Cache {
-    file: std::fs::File,
-    known: Pieces,
-}
-
-impl Cache {
-    /// Лишнее (самое старое) отрезается только здесь, до отправки списка серверу.
-    fn open(server: &str) -> Result<Cache> {
-        let safe: String = server.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
-        let dir = PathBuf::from("chunk-cache").join(safe);
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("pieces.bin");
-        let data = std::fs::read(&path).unwrap_or_default();
-        let mut rest = &data[..];
-        let mut records = Vec::new();
-        while rest.len() >= 4 {
-            let n = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
-            let Some(body) = rest.get(4..4 + n) else { break };
-            records.push(body);
-            rest = &rest[4 + n..];
-        }
-        let mut total = 0;
-        let keep = records.iter().rev().take_while(|r| {
-            total += r.len();
-            total <= CACHE_LIMIT
-        }).count();
-        let mut clean = Vec::new();
-        let mut known = HashMap::new();
-        for r in &records[records.len() - keep..] {
-            clean.extend_from_slice(&(r.len() as u32).to_le_bytes());
-            clean.extend_from_slice(r);
-            known.insert(chunk_hash(r), r.to_vec());
-        }
-        if clean.len() != data.len() {
-            std::fs::write(&path, clean)?;
-        }
-        let file = std::fs::File::options().create(true).append(true).open(path)?;
-        Ok(Cache { file, known: Arc::new(Mutex::new(known)) })
-    }
-
-    /// Собирает пакет чанка; возвращает его и число байт (из сети, из кэша).
-    fn build(&mut self, parts: Vec<Part>) -> Result<(Vec<u8>, u64, u64)> {
-        use std::io::Write;
-        let mut known = self.known.lock().unwrap();
-        let (mut body, mut net, mut cached) = (Vec::new(), 0, 0);
-        for part in parts {
-            match part {
-                Part::Ref(h) => {
-                    let piece = known.get(&h).ok_or_else(|| anyhow!("в кэше нет куска чанка — зайдите в игру снова"))?;
-                    cached += piece.len() as u64;
-                    body.extend_from_slice(piece);
-                }
-                Part::New(piece) => {
-                    net += piece.len() as u64;
-                    body.extend_from_slice(&piece);
-                    let mut record = (piece.len() as u32).to_le_bytes().to_vec();
-                    record.extend_from_slice(&piece);
-                    self.file.write_all(&record)?;
-                    known.insert(chunk_hash(&piece), piece);
-                }
-            }
-        }
-        Ok((body, net, cached))
-    }
-}
-
 struct Proxy<'a> {
     cfg: &'a Settings,
     st: &'a Shared,
@@ -312,6 +243,8 @@ struct Proxy<'a> {
     client_info: Option<Vec<u8>>,
     /// Незавершённая пачка (bundle): игре отдаётся только целиком.
     bundle: Option<Vec<Vec<u8>>>,
+    /// Пересылка UDP голосового чата.
+    voice: Option<JoinSet<()>>,
 }
 
 impl Proxy<'_> {
@@ -425,6 +358,7 @@ impl Proxy<'_> {
                 g.stage = Stage::Playing;
             }
         }
+        let p = self.redirect_voice(p).await;
         // ID 0 в фазе игры — границы bundle. Разрыв внутри пачки не должен доходить до игры.
         if self.to_game_play && id == 0 {
             match self.bundle.take() {
@@ -442,6 +376,33 @@ impl Proxy<'_> {
             None => self.game(&p).await?,
         }
         Ok(())
+    }
+
+    /// Пакет Simple Voice Chat направляем в туннель через локальный порт, остальные не трогаем.
+    async fn redirect_voice(&mut self, p: Vec<u8>) -> Vec<u8> {
+        let Some(secret) = voice::parse(&p) else {
+            if voice::is_secret(&p) {
+                log(self.st, &format!("Голосовой чат: незнакомый формат voicechat:secret ({} байт с ID пакета)", p.len()));
+            }
+            return p;
+        };
+        let Some(link) = self.link.clone() else { return p };
+        if !link.has_datagrams() {
+            log(self.st, "Голосовой чат: обновите сервер Polarcord");
+            return p;
+        }
+        let st = self.st.clone();
+        match voice::client(link, move |m| log(&st, format!("Голосовой чат: {m}"))).await {
+            Ok((local, task)) => {
+                self.voice = Some(task);
+                log(self.st, format!("Голосовой чат: через Polarcord, локальный порт {local}"));
+                secret.redirect(local)
+            }
+            Err(e) => {
+                log(self.st, format!("Голосовой чат: ошибка: {e}"));
+                p
+            }
+        }
     }
 
     /// Ограничивает дальность прорисовки в client_information: меньше чанков — меньше трафика.
@@ -579,7 +540,8 @@ async fn play(game: Game, cfg: &Settings, st: &Shared) -> Result<()> {
         g.stage = Stage::Login;
         (g.from_net, g.from_cache, g.net_bytes, g.cache_bytes) = (0, 0, 0, 0);
     }
-    let cache = Cache::open(&cfg.server)?;
+    let safe: String = cfg.server.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let cache = Cache::open(&Path::new("chunk-cache").join(safe))?;
     log(st, format!("Сохранено кусочков карты на компьютере: {}", cache.known.lock().unwrap().len()));
 
     let mut tasks = JoinSet::new();
@@ -591,7 +553,7 @@ async fn play(game: Game, cfg: &Settings, st: &Shared) -> Result<()> {
     let mut p = Proxy {
         cfg, st, w, ids: Ids::default(), link: None, cache,
         login_sent: false, in_login: true, to_game_play: false, from_game_play: false,
-        reconfiguring: false, pending: VecDeque::new(), client_info: None, bundle: None,
+        reconfiguring: false, pending: VecDeque::new(), client_info: None, bundle: None, voice: None,
     };
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let (mut n, mut was_lost) = (0u32, false);

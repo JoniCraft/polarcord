@@ -1,6 +1,7 @@
 //! Polarcord — окно клиента.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod account;
+mod cache;
 mod proxy;
 mod secret;
 
@@ -55,6 +56,8 @@ fn main() -> eframe::Result {
         eprintln!("Polarcord: не удалось открыть папку данных: {e}");
         std::process::exit(1);
     }
+    // Разросшийся кэш карты от прошлых версий ужимается сразу, для всех серверов.
+    cache::cleanup(std::path::Path::new("chunk-cache"));
     // Без окна (для отладки): настройки берутся из client.toml, журнал идёт в консоль.
     if std::env::args().any(|a| a == "--headless") {
         let app = App::new();

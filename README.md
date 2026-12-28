@@ -66,7 +66,7 @@ cargo build --release
 bash scripts/build-macos.sh
 ```
 
-Результат: `target/macos/Polarcord.app`. Без Mac: вкладка Actions → «Сборка macOS» → Run workflow.
+Результат: `target/macos/Polarcord.app`. Без Mac: вкладка Actions → «Сборка» → Run workflow (соберутся Windows, Linux и macOS).
 
 ## Настройка и запуск
 
@@ -88,6 +88,11 @@ bash scripts/build-macos.sh
 - macOS: `~/Library/Application Support/polarcord`
 
  Ключ `--start` запускает прокси сразу при открытии программы, `--headless` — без окна.
+
+## Моды
+
+- **Simple Voice Chat**: настраивать ничего не нужно. Звук идёт через сервер Polarcord (нужна его обновлённая версия), мод подключается к случайному локальному порту 50000–65535.
+- **Emotecraft, PatPat**: работают внутри соединения Minecraft, отдельные порты им не нужны.
 
 ## Аккаунт Microsoft
 

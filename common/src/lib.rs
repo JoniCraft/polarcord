@@ -3,6 +3,11 @@
 pub mod link;
 pub mod mc;
 pub mod net;
+pub mod voice;
+
+/// Сколько кусочков чанков сервер считает сохранёнными у клиента (около 250 МБ на диске).
+/// Сверх этого новые куски передаются целиком и клиент может их не хранить.
+pub const MAX_PIECES: usize = 200_000;
 
 use serde::{Deserialize, Serialize};
 

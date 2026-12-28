@@ -25,7 +25,9 @@ fn transport() -> Arc<quinn::TransportConfig> {
     t.send_window(131_072);
     t.max_concurrent_bidi_streams(1u32.into());
     t.max_concurrent_uni_streams(0u32.into());
-    t.datagram_receive_buffer_size(None);
+    // Датаграммы несут голосовой чат: без повторов, а при заторе старый звук выбрасывается.
+    t.datagram_receive_buffer_size(Some(65_536));
+    t.datagram_send_buffer_size(32_768);
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(t)
 }

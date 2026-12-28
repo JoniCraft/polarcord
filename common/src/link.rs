@@ -1,6 +1,6 @@
 //! Link переживает разрывы соединения: нумерованные сообщения лежат в очереди,
 //! пока собеседник не подтвердит приём, и после переподключения досылаются.
-use crate::{chunk_hash, pieces, Msg, Part};
+use crate::{chunk_hash, pieces, Msg, Part, MAX_PIECES};
 use anyhow::{bail, Result};
 use async_compression::{tokio::bufread::ZstdDecoder, tokio::write::ZstdEncoder, Level};
 use std::collections::{HashSet, VecDeque};
@@ -86,11 +86,14 @@ impl Outbox {
                 let parts = pieces(&p.body).into_iter().map(|piece| {
                     let hash = chunk_hash(piece);
                     stats.bytes.fetch_add(piece.len() as u64, Relaxed);
-                    if self.known.insert(hash) {
-                        Part::New(piece.to_vec())
-                    } else {
+                    if self.known.contains(&hash) {
                         stats.cached.fetch_add(piece.len() as u64, Relaxed);
                         Part::Ref(hash)
+                    } else {
+                        if self.known.len() < MAX_PIECES {
+                            self.known.insert(hash);
+                        }
+                        Part::New(piece.to_vec())
                     }
                 }).collect();
                 stats.count.fetch_add(1, Relaxed);
@@ -140,6 +143,9 @@ pub struct Link {
     pub max_frame: AtomicU64,
     pub peer_mc: AtomicBool,
     pub connected: AtomicBool,
+    /// Текущее соединение и получатель его датаграмм (голосовой чат).
+    conn: Mutex<Option<quinn::Connection>>,
+    voice: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 fn frame(seq: u64, msg: &Msg) -> Vec<u8> {
@@ -213,12 +219,31 @@ impl Link {
             max_frame: AtomicU64::new(16 << 20),
             peer_mc: Default::default(),
             connected: Default::default(),
+            conn: Default::default(),
+            voice: Default::default(),
         })
     }
 
     pub fn streams(self: &Arc<Self>, send: quinn::SendStream, recv: quinn::RecvStream) -> (Writer, Reader) {
         let counted = Counted { inner: recv, link: self.clone() };
         (ZstdEncoder::with_quality(send, Level::Precise(11)), ZstdDecoder::new(BufReader::new(counted)))
+    }
+
+    /// Принимает ли собеседник датаграммы (старый сервер — нет).
+    pub fn has_datagrams(&self) -> bool {
+        self.conn.lock().unwrap().as_ref().is_some_and(|c| c.max_datagram_size().is_some())
+    }
+    /// Без гарантии доставки: не прошло — значит потерялось.
+    pub fn send_datagram(&self, data: &[u8]) {
+        if let Some(c) = self.conn.lock().unwrap().as_ref() {
+            let _ = c.send_datagram(data.to_vec().into());
+        }
+    }
+    /// Новый получатель датаграмм; прежний отключается.
+    pub fn datagrams(&self) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel(64);
+        *self.voice.lock().unwrap() = Some(tx);
+        rx
     }
 
     fn ms(&self) -> u64 {
@@ -417,6 +442,15 @@ impl Link {
                        tx: mpsc::UnboundedSender<Msg>, mc: Arc<AtomicBool>) -> anyhow::Error {
         self.touch();
         self.connected.store(true, Relaxed);
+        *self.conn.lock().unwrap() = Some(conn.clone());
+        let datagrams = async {
+            while let Ok(d) = conn.read_datagram().await {
+                if let Some(tx) = self.voice.lock().unwrap().as_ref() {
+                    let _ = tx.try_send(d.to_vec());
+                }
+            }
+            std::future::pending::<Option<anyhow::Error>>().await
+        };
         let watchdog = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -429,6 +463,7 @@ impl Link {
         let err = tokio::select! {
             e = self.writer(w, peer_got) => e.err(),
             e = self.reader(r, tx, &mc) => e.err(),
+            e = datagrams => e,
             _ = watchdog => Some(anyhow::anyhow!("нет данных {} с", STALL.as_secs())),
         };
         self.connected.store(false, Relaxed);

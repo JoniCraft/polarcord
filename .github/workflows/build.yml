@@ -1,0 +1,67 @@
+name: Сборка
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Адрес сервера хост:порт (можно оставить пустым)"
+        required: false
+        type: string
+      port:
+        description: "Локальный порт (можно оставить пустым)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            file: target/release/polarcord-client.exe
+          - name: Linux
+            os: ubuntu-22.04
+            file: target/release/polarcord-linux.tar.gz
+          - name: macOS
+            os: macos-latest
+            file: target/macos/Polarcord-macos.zip
+    runs-on: ${{ matrix.os }}
+    env:
+      POLARCORD_SERVER: ${{ inputs.server }}
+      POLARCORD_PORT: ${{ inputs.port }}
+      POLARCORD_PASSWORD: ${{ secrets.POLARCORD_PASSWORD }}
+      POLARCORD_MS_CLIENT_ID: ${{ secrets.POLARCORD_MS_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Собрать (Windows, Linux)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          # Пустая переменная не должна встраиваться в программу как настройка.
+          for v in POLARCORD_SERVER POLARCORD_PASSWORD POLARCORD_PORT POLARCORD_MS_CLIENT_ID; do
+            [ -n "${!v}" ] || unset "$v"
+          done
+          # В Windows встраиваем библиотеку C, чтобы не требовался Visual C++ Redistributable.
+          if [ "$RUNNER_OS" = "Windows" ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --locked -p polarcord-client
+          # tar сохраняет право на запуск.
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            tar -C target/release -czf target/release/polarcord-linux.tar.gz polarcord-client
+          fi
+
+      - name: Собрать (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/build-macos.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Polarcord-${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
